@@ -2,7 +2,8 @@
 """Generate assets/scene.gif: redwood forest light, as a halftone-dot animation for the profile README.
 
 Giant redwood trunks rise out of a fern floor, beams of morning sun slant through
-the mist, a wizard walks the winding trail, summons a cat, and birds fly between the trunks.
+the mist, a wizard walks the winding trail, summons a cat, birds fly between the trunks,
+and Santa's sleigh crosses the sky behind Rudolph, shedding snow and dropping presents.
 Painted once: the misty green-gold air, ranks of trunks from faint and far to
 massive and near with furrowed bark lit from the right, the fern floor and the
 trail. Each frame moves the beams and mist, drifts motes, walks the wizard and
@@ -303,6 +304,150 @@ def birds(f, t):
         f.put(x - 2, y - 1 + up, c); f.put(x + 2, y - 1 + up, c)
 
 
+# Santa's sleigh, facing right: w white, r suit, e face, k sack, R sleigh, y gold
+SLEIGH = [
+    "   wrr      ",
+    "    rrr     ",
+    " kk ewr     ",
+    "kkk wwwr    ",
+    "RRRRRRRRRR R",
+    " RRRRRRRRRRR",
+    "  RRRRRRRR  ",
+    "  y     y  y",
+    "yyyyyyyyyyy ",
+]
+# reindeer at full stretch and tucked: a antler, b body, t tail, N nose (lit only on Rudolph), l leg
+REIN_A = [
+    "      a a ",
+    "       bbN",
+    "tbbbbbbbb ",
+    " bbbbbbb  ",
+    " l     l  ",
+    "l       l ",
+]
+REIN_B = [
+    "      a a ",
+    "       bbN",
+    "tbbbbbbbb ",
+    " bbbbbbb  ",
+    "  l  l    ",
+    "  l  l    ",
+]
+SANTA_COLORS = {"w": "#f4f4f0", "r": "#e8302a", "e": "#e8c8a0", "k": "#b8864a", "R": "#d82a34", "y": "#ffd84a",
+                "a": "#d8c4a0", "b": "#c07a44", "t": "#f4f4f0", "l": "#8a5432"}
+NOSE = "#ff2a2a"
+REIN_GAP = 11  # columns from one reindeer's left edge to the next
+
+
+def sprite(f, x, y, rows, colors, extra=None):
+    """Blit rows with their top-left at (x, y); extra overrides colours per sprite."""
+    pal = {**colors, **(extra or {})}
+    for dy, row in enumerate(rows):
+        for dx, c in enumerate(row):
+            if c in pal:
+                f.put(x + dx, y + dy, hex_(pal[c]))
+
+
+TEAM_W = len(SLEIGH[0]) + 3 + 2 * REIN_GAP
+
+
+def team_at(t):
+    """Left edge and height of the team at time t."""
+    p = (t - SANTA_IN) / (SANTA_OUT - SANTA_IN)
+    return -TEAM_W + (W + TEAM_W) * p, 20 - 8 * p  # constant speed, climbing gently as it goes
+
+
+def snow(f, t):
+    """Flakes shaken loose from the team drift down and melt into the air, so they keep falling after it's gone."""
+    rng = np.random.default_rng(9)
+    n = int((SANTA_OUT - SANTA_IN) / FLAKE_EVERY)
+    offs, sways, falls = rng.random(n), rng.random(n), rng.random(n)
+    for k in range(n):
+        born = SANTA_IN + k * FLAKE_EVERY
+        age = (t - born) % LOOP
+        if age >= FLAKE_LIFE:
+            continue
+        x0, y0 = team_at(born)
+        x = x0 + offs[k] * TEAM_W - age * 1.5 + 1.2 * math.sin(2 * math.pi * (age * 0.6 + sways[k]))
+        y = y0 + 6 + age * (5 + 3 * falls[k])
+        f.add(x, y, hex_("#ffffff"), 0.95 * (1 - age / FLAKE_LIFE) ** 0.5)
+
+
+# a wrapped present: x box, y ribbon
+GIFT = [
+    " yy ",
+    "xyxx",
+    "yyyy",
+    "xyxx",
+]
+GIFTS = ((2.5, "#4a8cf0", 96), (5.2, "#3ac060", 108), (7.6, "#ff6af0", 90), (10.0, "#e8302a", 102))  # drop time, box, landing row
+GRAVITY = 60  # cells/s^2
+
+
+def gifts(f, t):
+    """Presents tossed from the sleigh fall into the ferns, hop once on landing, and wait there until the wizard rides off."""
+    for born, box, land in GIFTS:
+        age = t - born
+        if age < 0:
+            continue
+        x0, y0 = team_at(born)
+        x0 += len(SLEIGH[0]) // 2
+        fall = math.sqrt(2 * (land - y0 - 6) / GRAVITY)
+        if age < fall:  # falling, still carrying some of the sleigh's speed
+            x = x0 + 8 * age
+            y = y0 + 6 + GRAVITY * age * age / 2
+        else:
+            rest = age - fall
+            x = x0 + 8 * fall
+            y = land - 3 * math.sin(math.pi * min(rest / 0.3, 1))  # one small hop
+        a = exit_fade(t)
+        top = round(y) - len(GIFT)
+        for dy, row in enumerate(GIFT):
+            for dx, c in enumerate(row):
+                if c != " ":
+                    f.add(round(x) + dx - 2, top + dy, hex_(box if c == "x" else "#ffd84a"), a)
+
+
+def santa(f, t):
+    """Santa's sleigh and two reindeer, Rudolph leading, fly across the sky once per loop."""
+    if not SANTA_IN <= t < SANTA_OUT:
+        return
+    x0, y0 = team_at(t)
+    x0 = round(x0)
+    gallop = int(t * FPS / 3) % 2
+
+    def bob(k):  # each animal rides its own phase so the team ripples
+        return round(1.2 * math.sin(2 * math.pi * (t * 1.5 - k * 0.18)))
+
+    sx, sy = x0, round(y0) + bob(0)
+    for dt, a in ((0.25, 0.7), (0.5, 0.45), (0.75, 0.25)):  # stardust trailing the runners
+        tx = sx - 2 - dt * 10
+        ty = sy + 7 + math.sin(2 * math.pi * (t - dt) * 2) * 1.5
+        f.add(tx, ty, hex_("#ffd84a" if int((t - dt) * FPS) % 2 else "#f4f4f0"), a)
+    sprite(f, sx, sy, SLEIGH, SANTA_COLORS)
+
+    prev = (sx + len(SLEIGH[0]) - 1, sy + 4)  # harness runs from the sleigh's prow
+    for k in (1, 2):
+        rx = sx + len(SLEIGH[0]) + 3 + (k - 1) * REIN_GAP
+        ry = round(y0) - 2 + bob(k)
+        rudolph = k == 2
+        rows = (REIN_A, REIN_B)[(gallop + k) % 2]
+        for i in range(1, 4):  # the reins, sagging a touch between animals
+            hx = lerp(prev[0], rx + 1, i / 4)
+            hy = lerp(prev[1], ry + 3, i / 4) + 0.6 * math.sin(math.pi * i / 4)
+            f.put(hx, hy, hex_("#ffd84a"))
+        sprite(f, rx, ry, rows, SANTA_COLORS, {"N": NOSE if rudolph else "#c07a44"})
+        if rudolph:  # the nose glows, pulsing
+            glow = 0.35 + 0.3 * math.sin(2 * math.pi * t * 2)
+            for dx, dy in ((1, 0), (0, -1), (0, 1)):
+                f.add(rx + 9 + dx, ry + 1 + dy, hex_("#ff8a7a"), glow)
+        prev = (rx + 8, ry + 3)
+
+
+# Santa crosses high above the wizard's walk and summoning, in seconds of the loop
+SANTA_IN, SANTA_OUT = 0.5, 12.5
+FLAKE_EVERY, FLAKE_LIFE = 0.1, 3.5  # the last flake melts just as the loop wraps
+
 # the wizard's story, in seconds of the loop
 WALK_IN, CAST, POOF, STAND, HOP, RIDE, GONE = 8.5, 10.5, 11.3, 11.9, 12.2, 12.8, 15.8
 STOP_Y = 101
@@ -316,6 +461,9 @@ def frame(base, t):
     mist(f, t)
     motes(f, t)
     birds(f, t)
+    snow(f, t)
+    gifts(f, t)
+    santa(f, t)
 
     step = int(t * 4)
     wy = STOP_Y
@@ -328,7 +476,7 @@ def frame(base, t):
     if t >= RIDE:
         cy = round(lerp(STOP_Y + 1, GROUND + 3, clamp((t - RIDE) / (GONE - RIDE))))
     cx = trail(cy) + 3
-    alpha = 1.0 - clamp((t - (GONE - 1.2)) / 1.2)
+    alpha = exit_fade(t)
     if t >= POOF:
         cat_step = -1 if t < STAND else (0 if t < RIDE else step)
         cat(f, cx, cy, cat_step, alpha)
@@ -348,6 +496,11 @@ def frame(base, t):
     return f.px
 
 
+def exit_fade(t):
+    """Fades out the wizard, the cat and the presents together as they leave."""
+    return 1.0 - clamp((t - (GONE - 1.2)) / 1.2)
+
+
 def lerp(a, b, t):
     return a + (b - a) * t
 
@@ -355,7 +508,9 @@ def lerp(a, b, t):
 # ------------------------------------------------------------------ halftone dots
 
 LEVELS = 8
-EXTRAS = ["#ff6af0", "#6af0ff", "#ff9a3c", "#c8641e", "#7cf07c", "#5a6cf0", "#7a4cf0", "#ffd84a", "#f4f4f0", "#e8c8a0", "#bfe8ff", "#2a2420", "#6a4a2a"]
+EXTRAS = ["#ff6af0", "#6af0ff", "#ff9a3c", "#c8641e", "#7cf07c", "#5a6cf0", "#7a4cf0", "#ffd84a", "#f4f4f0", "#e8c8a0", "#bfe8ff", "#2a2420", "#6a4a2a",
+          "#ff2a2a", "#ff8a7a", "#e8302a", "#d82a34", "#b8864a", "#c07a44", "#8a5432", "#d8c4a0",
+          "#4a8cf0", "#3ac060"]
 
 
 def dot_atlas():
