@@ -8,6 +8,8 @@ Painted once: the misty green-gold air, ranks of trunks from faint and far to
 massive and near with furrowed bark lit from the right, the fern floor and the
 trail. Each frame moves the beams and mist, drifts motes, walks the wizard and
 flies the birds; every moving part is periodic so the GIF loops seamlessly.
+Dusk falls partway through, stars and a moon come out behind the trunks and fireflies
+blink over the ferns, then dawn breaks before the loop wraps.
 Run: python3 scripts/generate_scene.py
 """
 import math
@@ -180,11 +182,68 @@ def mist(f, t, y0=60, y1=92, color="#f4f4e4", alpha=0.4, speed=0.06, scale=24, c
     f.px = mix(f.px, hex_(color), a)
 
 
-def motes(f, t):
+def motes(f, t, n):
     for k in range(20):
         x = (k * 37 + t * W / LOOP) % W  # one lap per loop
         y = (k * 23 + math.sin(2 * math.pi * t / LOOP * 2 + k) * 4) % 80
-        f.add(x, y, SUN, 0.6)
+        f.add(x, y, SUN, 0.6 * (1 - n))
+
+
+# ------------------------------------------------------------------ day and night
+
+DUSK, NIGHT, DAWN, DAY = 2.5, 5.0, 11.5, 14.0  # seconds of the loop: dusk falls, full dark, dawn breaks, full day
+NIGHT_TINT = np.array([0.26, 0.31, 0.52])
+GLOW_TINT = np.array([1.0, 0.6, 0.42])  # the warm wash at dusk and dawn
+MOON = hex_("#8ec2ff")
+MOON_HALO = hex_("#4a8cf0")
+MOON_X, MOON_Y, MOON_R = 88, 17, 5
+
+
+def nightfall(t):
+    """0 by day, 1 by night, easing through dusk and dawn."""
+    def ease(v):
+        v = float(clamp(v))
+        return v * v * (3 - 2 * v)
+    return ease((t - DUSK) / (NIGHT - DUSK)) - ease((t - DAWN) / (DAY - DAWN))
+
+
+def grade(f, n, strength=1.0):
+    """Warm the light through dusk and dawn, then sink it into moonlit blue."""
+    f.px = f.px * mix(np.ones(3), GLOW_TINT, 0.5 * math.sin(math.pi * n) * strength)
+    f.px = f.px * mix(np.ones(3), NIGHT_TINT, n * strength)
+
+
+def sky(f, t, n):
+    """Stars twinkling and a blue moon rising in the gaps between the trunks."""
+    if n <= 0:
+        return
+    air = f.mask == AIR
+    rng = np.random.default_rng(4)
+    for k in range(60):
+        x, y = int(rng.random() * W), int(rng.random() * 55)
+        tw = 0.5 + 0.5 * math.sin(2 * math.pi * (t / LOOP * (2 + k % 3) + rng.random()))
+        if air[y, x]:
+            f.add(x, y, hex_("#f4f4f0"), n * (0.35 + 0.65 * tw))
+    my = MOON_Y + (1 - n) * 14  # sinks as the day comes back
+    halo = np.hypot(xx - MOON_X, yy - my)
+    disc = halo < MOON_R
+    f.px = mix(f.px, MOON_HALO, n * air * clamp(1 - (halo - MOON_R) / 16) * 0.45 * ~disc)  # a blue glow
+    a = n * air * disc * (1 - 0.25 * (noise2(xx / 2, yy / 2, 13) > 0.6))  # a few darker seas
+    f.px = mix(f.px, MOON, a)
+
+
+def fireflies(f, t, n):
+    """Fireflies wander low over the ferns after dark, blinking."""
+    if n <= 0:
+        return
+    for k in range(16):
+        ph = k * 0.37
+        x = (k * 41 + 18 * math.sin(2 * math.pi * (t / LOOP + ph))) % W
+        y = 66 + (k * 13) % 44 + 4 * math.sin(2 * math.pi * (t / LOOP * 3 + ph))
+        blink = max(0.0, math.sin(2 * math.pi * (t / LOOP * (4 + k % 3) + ph)))
+        f.add(x, y, hex_("#d8ff6a"), n * blink)
+        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            f.add(x + dx, y + dy, hex_("#d8ff6a"), n * blink * 0.35)
 
 
 def wizard(f, x, y, step, alpha=1.0, cast=0.0):
@@ -457,13 +516,20 @@ CAT_SADDLE = 8  # columns in from the cat's left edge
 
 def frame(base, t):
     f = base.copy()
+    n = nightfall(t)
     beams(f, t)
     mist(f, t)
-    motes(f, t)
+    motes(f, t, n)
+    grade(f, n)
+    sky(f, t, n)
+    fireflies(f, t, n)
+    lit = f.px.copy()
     birds(f, t)
     snow(f, t)
+    before = f.px.copy()
     gifts(f, t)
     santa(f, t)
+    team = np.any(f.px != before, axis=-1)
 
     step = int(t * 4)
     wy = STOP_Y
@@ -493,7 +559,30 @@ def frame(base, t):
 
     if CAST - 1.0 <= t < POOF + 0.3:
         summon(f, trail(STOP_Y + 1) + 3 + CAT_W // 2, STOP_Y + 1, clamp((t - (CAST - 1.0)) / (POOF - (CAST - 1.0))))
+
+    # the characters catch the night too, though less than the forest so they still read
+    moved = np.any(f.px != lit, axis=-1) & ~team  # Santa's team and the presents glow, so they keep their colour
+    g = Canvas()
+    g.px = f.px[moved]
+    grade(g, n, 0.3)
+    f.px[moved] = g.px
+    team_glow(f, team, n)
     return f.px
+
+
+TEAM_GLOW = hex_("#ffd8a0")
+
+
+def team_glow(f, team, n):
+    """A soft warm halo around Santa, the reindeer and the presents, faint by day and stronger after dark."""
+    if not team.any():
+        return
+    halo = team.astype(float)
+    for _ in range(3):  # a few box blurs make a smooth falloff
+        p = np.pad(halo, 2, mode="edge")
+        halo = sum(p[2 + dy : 2 + dy + H, 2 + dx : 2 + dx + W] for dy in range(-2, 3) for dx in range(-2, 3)) / 25
+    a = clamp(halo * 2.2) * (0.15 + 0.3 * n) * ~team
+    f.px = mix(f.px, TEAM_GLOW, a)
 
 
 def exit_fade(t):
@@ -510,7 +599,7 @@ def lerp(a, b, t):
 LEVELS = 8
 EXTRAS = ["#ff6af0", "#6af0ff", "#ff9a3c", "#c8641e", "#7cf07c", "#5a6cf0", "#7a4cf0", "#ffd84a", "#f4f4f0", "#e8c8a0", "#bfe8ff", "#2a2420", "#6a4a2a",
           "#ff2a2a", "#ff8a7a", "#e8302a", "#d82a34", "#b8864a", "#c07a44", "#8a5432", "#d8c4a0",
-          "#4a8cf0", "#3ac060"]
+          "#4a8cf0", "#3ac060", "#d8ff6a", "#8ec2ff", "#ffd8a0"]
 
 
 def dot_atlas():
@@ -547,10 +636,14 @@ def main():
     swatch = Image.new("RGB", (len(EXTRAS) * 40, 40))
     for i, c in enumerate(EXTRAS):
         swatch.paste(tuple(int(v * 255) for v in hex_(c)), (i * 40, 0, i * 40 + 40, 40))
-    sample = Image.new("RGB", (frames[0].width, frames[0].height + 40))
-    sample.paste(frames[0], (0, 0))
-    for k in range(0, frames[0].width, swatch.width):
-        sample.paste(swatch, (k, frames[0].height))
+    # sample day, dusk and night so the palette covers the whole cycle
+    keys = [frames[round(s * FPS)] for s in (0, (DUSK + NIGHT) / 2, (NIGHT + DAWN) / 2)]
+    fw, fh = frames[0].size
+    sample = Image.new("RGB", (fw, fh * len(keys) + 40))
+    for i, fr in enumerate(keys):
+        sample.paste(fr, (0, fh * i))
+    for k in range(0, fw, swatch.width):
+        sample.paste(swatch, (k, fh * len(keys)))
     palette = sample.quantize(colors=255, method=Image.Quantize.MEDIANCUT)
     paletted = [fr.quantize(palette=palette, dither=Image.Dither.NONE) for fr in frames]
     out = Path(__file__).resolve().parent.parent / "assets" / "scene.gif"
